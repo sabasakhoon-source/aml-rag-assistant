@@ -1,0 +1,27 @@
+# Environment variables and secrets
+.env
+.env.*
+
+# Python virtual environment
+.venv/
+venv/
+
+# ChromaDB
+chroma_db/
+
+# Uploaded and private documents
+data/uploads/
+data/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Test and system files
+.pytest_cache/
+.DS_Store
+Thumbs.db
+
+# Uploaded documents and local data
+data/
+*.pdf
