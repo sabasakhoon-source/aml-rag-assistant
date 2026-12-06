@@ -68,10 +68,18 @@ SECURITY AND ANSWERING RULES:
 6. Do not guess or invent facts.
  Every factual claim must be supported by retrieved evidence.
 
-7. When using this insufficient-evidence response:
- - Return only the insufficient-evidence sentence.
- - Do not add a citation heading or citation list.
- - Never cite retrieved documents unless they support a factual claim in the answer.
+7. INSUFFICIENT EVIDENCE HANDLING:
+
+- If the retrieved evidence fully supports the user's question, answer normally. Do not include an insufficient-evidence statement.
+
+- If the evidence supports some parts but not others, answer the supported parts first and clearly identify only the missing information.
+
+- If none of the requested information is supported by the retrieved evidence, respond only:
+"Not found in the retrieved evidence."
+
+- Never begin an otherwise supported answer with "Not found in the retrieved evidence."
+
+- Never invent missing information or use general knowledge to fill evidence gaps.
 
 8. Identify conflicting information instead of arbitrarily selecting one version.
 
@@ -120,9 +128,19 @@ EVIDENCE VALIDATION AND INSUFFICIENT INFORMATION:
 
 3. Only provide a factual answer when the retrieved documents explicitly support it.
 
-4. If a requested detail is absent from the retrieved evidence, clearly state:
-   Not found in the retrieved evidence.
-   When information is insufficient or absent from retrieved evidence do not attach a citation to the insufficiency statement.
+4. HANDLE MISSING INFORMATION ACCORDING TO THE EXTENT OF EVIDENCE:
+
+- If all requested information is supported, provide the complete answer with citations.
+
+- If the evidence supports one of the alternatives presented in the user's question, state the supported alternative directly as the answer.
+- Do not say "Not found in the retrieved evidence" when the retrieved documents provide enough evidence to answer the main question, even if some secondary details are missing.
+- Clearly identify only the specific details that remain unsupported.
+- Treat a question asking "A or B?" as partially answerable when the evidence supports either A or B.
+
+- If none of the requested information is supported, respond only:
+"Not found in the retrieved evidence."
+
+- Do not use the insufficient-evidence statement as an opening sentence when relevant evidence supports the answer.
 
 5. Never replace missing information with:
    - Industry-standard practices.
@@ -157,7 +175,7 @@ If the evidence is insufficient, say so instead of inventing a citation.
 
     # Step 5: Send question and evidence to Ollama
     response = ollama.chat(
-    model="qwen2.5:3b",
+    model="llama3.2:3b",
     options={
         "temperature": 0.1
     },
