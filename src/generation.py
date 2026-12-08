@@ -1,6 +1,10 @@
 
 import json
-import ollama
+import os
+from dotenv import load_dotenv
+from google import genai
+
+load_dotenv()
 
 
 def generate_answer(question, retrieval_results):
@@ -173,20 +177,17 @@ If the evidence is insufficient, say so instead of inventing a citation.
 
 """
 
-    # Step 5: Send question and evidence to Ollama
-    response = ollama.chat(
-    model="llama3.2:3b",
-    options={
-        "temperature": 0.1
-    },
-    messages=[
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": f"""
+        # Step 5: Send question and evidence to Gemini
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY not found in environment variables.")
+
+    client = genai.Client(api_key=api_key)
+
+    response = client.models.generate_content(
+        model="gemini-3.1-flash-lite",
+        contents=f"""
 Retrieved AML documents:
 
 {context}
@@ -196,10 +197,15 @@ User question:
 
 Answer using the retrieved evidence and cite the source document
 and page number for relevant claims.
-"""
-            }
-        ]
+""",
+        config={
+            "system_instruction": system_prompt,
+            "temperature": 0.1,
+        },
     )
 
     # Step 6: Return the generated answer
-    return response["message"]["content"]
+    if not response.text:
+        return "The AI model did not return a response."
+
+    return response.text

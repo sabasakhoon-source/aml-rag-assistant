@@ -1,10 +1,17 @@
 
 from pathlib import Path
-import chromadb
-from src.document_processor import load_pdf, load_text, extract_metadata
+
+from src.document_processor import (
+    load_pdf,
+    load_text,
+    extract_metadata,
+)
 from src.chunking import create_chunks
 from src.embeddings import generate_embeddings
-from src.vector_store import store_embeddings
+from src.vector_store import (
+    store_embeddings,
+    get_document_summary,
+)
 
 
 def ingest_pdf(file_path):
@@ -36,6 +43,10 @@ def ingest_pdf(file_path):
     # Step 4: Create chunks
     chunks = create_chunks(pages)
 
+    if not chunks:
+        print("No text chunks were created.")
+        return
+
     # Step 5: Attach document metadata
     for chunk in chunks:
         chunk["metadata"].update(metadata)
@@ -43,15 +54,22 @@ def ingest_pdf(file_path):
     # Step 6: Generate embeddings
     embedded_chunks = generate_embeddings(chunks)
 
-    # Step 7: Store in ChromaDB
+    # Step 7: Store in Qdrant
     collection = store_embeddings(
         embedded_chunks,
         document_id
     )
 
+    summary = get_document_summary()
+
+    total_records = sum(
+        document["total_chunks"]
+        for document in summary
+    )
+
     print(f"Pages processed: {len(pages)}")
     print(f"Chunks created: {len(chunks)}")
-    print(f"Total records in database: {collection.count()}")
+    print(f"Total records in Qdrant: {total_records}")
 
     return collection
 
@@ -76,33 +94,35 @@ def ingest_txt(file_path):
 
     metadata = extract_metadata(full_text)
 
-    # Use a TXT-specific fallback ID
+    # Step 3: Generate a TXT-specific fallback ID
     document_id = metadata.get(
         "document_id",
         f"TXT-{text_path.stem}"
     )
 
-    # Step 3: Create chunks
+    # Step 4: Create chunks
     chunks = create_chunks(pages)
 
-    # Step 4: Attach metadata
+    if not chunks:
+        print("No text chunks were created.")
+        return
+
+    # Step 5: Attach document metadata
     for chunk in chunks:
         chunk["metadata"].update(metadata)
 
-    # Step 5: Generate embeddings
+    # Step 6: Generate embeddings
     embedded_chunks = generate_embeddings(chunks)
 
-    # Step 6: Store in ChromaDB
-    collection = store_embeddings(
+    # Step 7: Store in Qdrant
+    store_embeddings(
         embedded_chunks,
         document_id
     )
 
     print(f"Chunks created: {len(chunks)}")
-    print(f"Total records in database: {collection.count()}")
 
-    return collection
-
+    return get_document_summary()
 
 
 def ingest_directory(directory_path):
@@ -113,7 +133,7 @@ def ingest_directory(directory_path):
 
     print(f"Found {len(pdf_files)} PDF documents.")
 
-    # Step 1: Check document IDs before ingestion
+    # Check document IDs before ingestion
     document_ids = {}
 
     for pdf_file in pdf_files:
@@ -137,29 +157,32 @@ def ingest_directory(directory_path):
                 f"Duplicate document ID detected: {document_id}"
             )
 
-            print("Ingestion cancelled to protect existing records.")
+            print(
+                "Ingestion cancelled to protect existing records."
+            )
 
             return
 
         document_ids[document_id] = pdf_file.name
 
-    # Step 2: Ingest only after all IDs pass validation
+    # Ingest only after all IDs pass validation
     for pdf_file in pdf_files:
-
         ingest_pdf(pdf_file)
 
     print("Directory ingestion completed.")
 
+
 def ingest_uploaded_files(file_paths):
     """
-    Ingest only the newly uploaded PDF files.
+    Ingest newly uploaded PDFs into Qdrant.
+    Protects existing document IDs and filenames.
     """
 
     file_paths = [Path(file_path) for file_path in file_paths]
 
     print(f"New files received: {len(file_paths)}")
 
-    # Check document IDs before ingestion
+    # Step 1: Check document IDs in the uploaded batch
     document_ids = {}
 
     for pdf_file in file_paths:
@@ -184,37 +207,33 @@ def ingest_uploaded_files(file_paths):
 
         document_ids[document_id] = pdf_file.name
 
-    # Check existing documents in ChromaDB
-    client = chromadb.PersistentClient(path="./chroma_db")
+    # Step 2: Check existing documents in Qdrant
+    existing_documents = get_document_summary()
 
-    collection = client.get_or_create_collection(
-      name="aml_policy_v2",
-      metadata={"hnsw:space": "cosine"}
-    )
+    existing_by_id = {}
+
+    for document in existing_documents:
+        existing_by_id.setdefault(
+            document["document_id"], set()
+        ).add(document["source"])
 
     for document_id, filename in document_ids.items():
 
-        existing_records = collection.get(
-            where={"document_id": document_id},
-            include=["metadatas"]
+        existing_sources = existing_by_id.get(
+            document_id, set()
         )
 
-        existing_sources = {
-           metadata.get("source")
-           for metadata in existing_records["metadatas"]
-           if metadata.get("source")
-        }
-
         if existing_sources and filename not in existing_sources:
-           raise ValueError(
+            raise ValueError(
                 f"Document ID collision: {document_id} "
                 f"already belongs to {existing_sources}"
             )
 
-    # Ingest only after all checks pass
+    # Step 3: Ingest only after all checks pass
     for pdf_file in file_paths:
         ingest_pdf(pdf_file)
 
+    print("Qdrant upload completed.")
 
 
 if __name__ == "__main__":

@@ -1,139 +1,213 @@
 
-import chromadb
+import os
+import uuid
+
+from dotenv import load_dotenv
+from qdrant_client import QdrantClient, models
+
+load_dotenv()
+
+COLLECTION_NAME = "aml_knowledge_base"
+VECTOR_NAME = "dense"
+
+
+def _connect_qdrant():
+    """Connect to the existing Qdrant Cloud collection."""
+
+    url = os.getenv("QDRANT_URL")
+    api_key = os.getenv("QDRANT_API_KEY")
+
+    if not url or not api_key:
+        raise ValueError(
+            "QDRANT_URL or QDRANT_API_KEY is missing. "
+            "Check your local .env file."
+        )
+
+    return QdrantClient(url=url, api_key=api_key)
 
 
 def store_embeddings(embedded_chunks, document_id):
+    """Store document chunks and embeddings in the existing Qdrant collection."""
 
-    # Connect to persistent ChromaDB
-    client = chromadb.PersistentClient(
-        path="./chroma_db"
-    )
+    client = _connect_qdrant()
 
-    # Access or create collection
-    collection = client.get_or_create_collection(
-        name="aml_policy_v2",
-        metadata={"hnsw:space": "cosine"}
-    )
+    try:
+        client.get_collection(COLLECTION_NAME)
 
-    # Remove previous chunks belonging to this document
-    collection.delete(
-        where={"document_id": document_id}
-    )
+        points = []
 
-    ids = []
-    documents = []
-    embeddings = []
-    metadatas = []
+        for chunk in embedded_chunks:
+            metadata = chunk["metadata"].copy()
 
-    # Prepare document data
-    for index, chunk in enumerate(embedded_chunks):
+            page = metadata["page"]
+            chunk_index = metadata["chunk_index"]
 
-        page = chunk["metadata"]["page"]
-        chunk_index = chunk["metadata"]["chunk_index"]
+            # Preserve the original ChromaDB ID format.
+            chroma_id = (
+                f"{document_id}_page_{page}_chunk_{chunk_index}"
+            )
 
-        ids.append(f"{document_id}_page_{page}_chunk_{chunk_index}")
+            # Use the same deterministic ID strategy as migration.
+            point_id = str(
+                uuid.uuid5(uuid.NAMESPACE_URL, chroma_id)
+            )
 
-        documents.append(chunk["text"])
+            metadata["document_id"] = document_id
 
-        embeddings.append(chunk["embedding"])
+            payload = {
+                "chroma_id": chroma_id,
+                "text": chunk["text"],
+                **metadata,
+            }
 
-        metadata = chunk["metadata"].copy()
-        metadata["document_id"] = document_id
+            vector = [
+                float(value) for value in chunk["embedding"]
+            ]
 
-        metadatas.append(metadata)
+            if len(vector) != 384:
+                raise ValueError(
+                    f"Expected 384 embedding dimensions, "
+                    f"received {len(vector)}."
+                )
 
-    # Store in ChromaDB
-    collection.upsert(
-        ids=ids,
-        documents=documents,
-        embeddings=embeddings,
-        metadatas=metadatas
-    )
+            points.append(
+                models.PointStruct(
+                    id=point_id,
+                    vector={VECTOR_NAME: vector},
+                    payload=payload,
+                )
+            )
 
-    print(f"Stored {len(ids)} chunks for {document_id}")
+        if points:
+            client.upsert(
+                collection_name=COLLECTION_NAME,
+                points=points,
+                wait=True,
+            )
 
-    return collection
+        print(
+            f"Stored {len(points)} chunks for {document_id} in Qdrant."
+        )
+
+        return client.get_collection(COLLECTION_NAME)
+
+    finally:
+        client.close()
 
 
 def get_document_summary():
+    """Return a summary of documents stored in Qdrant."""
 
-    # Connect to persistent ChromaDB
-    client = chromadb.PersistentClient(
-        path="./chroma_db"
-    )
+    client = _connect_qdrant()
 
-    # Access the current collection
-    collection = client.get_collection(
-        name="aml_policy_v2"
-    )
+    try:
+        client.get_collection(COLLECTION_NAME)
 
-    # Retrieve document metadata
-    records = collection.get(
-        include=["metadatas"]
-    )
+        document_summary = {}
+        offset = None
 
-    document_summary = {}
+        while True:
+            records, next_offset = client.scroll(
+                collection_name=COLLECTION_NAME,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
 
-    for metadata in records["metadatas"]:
+            for record in records:
+                metadata = record.payload or {}
 
-        document_id = metadata.get("document_id", "Unknown")
-        source = metadata.get("source", "Unknown")
+                document_id = metadata.get(
+                    "document_id", "Unknown"
+                )
+                source = metadata.get("source", "Unknown")
 
-        key = (document_id, source)
+                key = (document_id, source)
 
-        if key not in document_summary:
-            document_summary[key] = {
-                "document_id": document_id,
-                "source": source,
-                "chunks": 0,
-                "pages": set()
+                if key not in document_summary:
+                    document_summary[key] = {
+                        "document_id": document_id,
+                        "source": source,
+                        "chunks": 0,
+                        "pages": set(),
+                    }
+
+                document_summary[key]["chunks"] += 1
+
+                page = metadata.get("page")
+
+                if page is not None:
+                    document_summary[key]["pages"].add(page)
+
+            if next_offset is None:
+                break
+
+            offset = next_offset
+
+        return [
+            {
+                "document_id": document["document_id"],
+                "source": document["source"],
+                "total_chunks": document["chunks"],
+                "total_pages": len(document["pages"]),
             }
+            for document in document_summary.values()
+        ]
 
-        document_summary[key]["chunks"] += 1
+    finally:
+        client.close()
 
-        page = metadata.get("page")
-
-        if page is not None:
-            document_summary[key]["pages"].add(page)
-
-    # Prepare a clean summary
-    results = []
-
-    for document in document_summary.values():
-        results.append({
-            "document_id": document["document_id"],
-            "source": document["source"],
-            "total_chunks": document["chunks"],
-            "total_pages": len(document["pages"])
-        })
-
-    return results
 
 def delete_document(document_id):
-    """Remove all indexed chunks belonging to one document."""
+    """Delete only the chunks belonging to the selected document."""
 
-    client = chromadb.PersistentClient(
-        path="./chroma_db"
-    )
+    client = _connect_qdrant()
 
-    collection = client.get_collection(
-        name="aml_policy_v2"
-    )
+    try:
+        client.get_collection(COLLECTION_NAME)
 
-    # Find the chunks belonging to this document
-    records = collection.get(
-        where={"document_id": document_id},
-        include=["metadatas"]
-    )
+        point_ids = []
+        offset = None
 
-    document_chunk_ids = records["ids"]
+        # Scroll and match locally to avoid depending on
+        # a Qdrant payload index for document_id.
+        while True:
+            records, next_offset = client.scroll(
+                collection_name=COLLECTION_NAME,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
 
-    if not document_chunk_ids:
-        return 0
+            for record in records:
+                metadata = record.payload or {}
 
-    # Delete only this document's chunks
-    collection.delete(
-        ids=document_chunk_ids
-    )
+                if metadata.get("document_id") == document_id:
+                    point_ids.append(record.id)
 
-    return len(document_chunk_ids)
+            if next_offset is None:
+                break
+
+            offset = next_offset
+
+        if not point_ids:
+            return 0
+
+        client.delete(
+            collection_name=COLLECTION_NAME,
+            points_selector=models.PointIdsList(
+                points=point_ids
+            ),
+            wait=True,
+        )
+
+        print(
+            f"Deleted {len(point_ids)} chunks for {document_id}."
+        )
+
+        return len(point_ids)
+
+    finally:
+        client.close()
