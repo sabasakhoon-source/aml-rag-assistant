@@ -185,9 +185,11 @@ If the evidence is insufficient, say so instead of inventing a citation.
 
     client = genai.Client(api_key=api_key)
 
-    response = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
-        contents=f"""
+
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.1-flash-lite",
+            contents=f"""
 Retrieved AML documents:
 
 {context}
@@ -198,13 +200,39 @@ User question:
 Answer using the retrieved evidence and cite the source document
 and page number for relevant claims.
 """,
-        config={
-            "system_instruction": system_prompt,
-            "temperature": 0.1,
-        },
-    )
+            config={
+                "system_instruction": system_prompt,
+                "temperature": 0.1,
+            },
+        )
 
-    # Step 6: Return the generated answer
+    except Exception as primary_error:
+        # Use the fallback only when Gemini returns a 503 error.
+        status_code = getattr(primary_error, "code", None)
+
+        if status_code != 503 and "503" not in str(primary_error):
+            raise
+
+        response = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=f"""
+Retrieved AML documents:
+
+{context}
+
+User question:
+{question}
+
+Answer using the retrieved evidence and cite the source document
+and page number for relevant claims.
+""",
+            config={
+                "system_instruction": system_prompt,
+                "temperature": 0.1,
+            },
+        )
+
+       # Step 6: Return the generated answer
     if not response.text:
         return "The AI model did not return a response."
 
