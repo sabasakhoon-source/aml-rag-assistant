@@ -1,5 +1,14 @@
+import os
 import streamlit as st
 from pathlib import Path
+
+# Load cloud secrets into environment variables
+try:
+    for key in ("GEMINI_API_KEY", "QDRANT_URL", "QDRANT_API_KEY"):
+        if key in st.secrets:
+            os.environ[key] = str(st.secrets[key])
+except Exception:
+    pass
 
 from src.vector_store import get_document_summary, delete_document
 
